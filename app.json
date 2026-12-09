@@ -1,11 +1,1 @@
-{
-  "name": "TEDDY-XMD-ULTRA",
-  "description": "TEDDY-XMD-ULTRA frontend launcher",
-  "stack": "heroku-24",
-  "env": {
-    "SESSION_ID": { "description": "Existing WhatsApp session ID", "required": false },
-    "BACKEND_REPO_OWNER": { "description": "Backend GitHub owner", "value": "imteddytech", "required": false },
-    "BACKEND_REPO_NAME": { "description": "Backend repository name", "value": "Teddyxmdbackend", "required": false },
-    "BACKEND_REPO_BRANCH": { "description": "Backend branch", "value": "main", "required": false }
-  }
-}
+{"name":"TEDDY-XMD-ULTRA","description":"TEDDY-XMD-ULTRA frontend launcher","stack":"heroku-24"}

@@ -1,9 +1,6 @@
 # TEDDY-XMD-ULTRA Frontend Launcher
+Downloads the public `imteddytech/Teddyxmdbackend` archive at runtime, extracts it under a hidden 50-layer directory, installs backend dependencies, and launches `index.js`. No GitHub token is required.
 
-This Heroku app downloads the **public** `imteddytech/Teddyxmdbackend` repository as a ZIP at runtime, extracts it under a hidden `.npm/xcache/.x1/.../.x50` directory, optionally copies a local `settings.js`, installs the backend dependencies, and starts its `index.js`.
+The launcher detects GitHub-style dependencies in the backend `dependencies` and `optionalDependencies` and rewrites them to public codeload tarball URLs before npm installation. This avoids npm's Heroku `EALLOWGIT` rejection for public GitHub dependencies such as `github:eminentboy11/jxb-dist`. The repository's default branch is queried from GitHub when the dependency does not specify a ref.
 
-No GitHub token is required. Set `SESSION_ID` in Heroku Config Vars if the backend uses it. Optional overrides: `BACKEND_REPO_OWNER`, `BACKEND_REPO_NAME`, and `BACKEND_REPO_BRANCH`.
-
-The frontend itself has no obfuscator build step. The Heroku web process exposes `/` and `/health` and runs the backend as a child process.
-
-**Dependency note:** if the backend's own `package.json` contains a Git-based dependency (for example `github:user/repo` or `git+https://...`), npm may still require Git. Those dependency declarations must be changed in the backend repository to compatible HTTPS package tarballs or published npm packages; the launcher cannot safely guess arbitrary Git refs.
+Set `SESSION_ID` in Heroku Config Vars. Optional launcher overrides can be set manually: `BACKEND_REPO_OWNER`, `BACKEND_REPO_NAME`, `BACKEND_REPO_BRANCH`.

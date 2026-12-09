@@ -1,13 +1,1 @@
-{
-  "name": "teddy-xmd-frontend-launcher",
-  "version": "1.1.0",
-  "private": true,
-  "description": "TEDDY-XMD-ULTRA public frontend launcher for the backend repository",
-  "engines": { "node": "22.x", "npm": ">=10" },
-  "scripts": { "start": "node index.js" },
-  "dependencies": {
-    "adm-zip": "^0.5.16",
-    "axios": "^1.7.9",
-    "express": "^4.21.2"
-  }
-}
+{"name":"teddy-xmd-frontend-launcher","version":"1.2.0","private":true,"description":"TEDDY-XMD-ULTRA public backend launcher","engines":{"node":"22.x","npm":">=10"},"scripts":{"start":"node index.js"},"dependencies":{"adm-zip":"^0.5.16","axios":"^1.7.9","express":"^4.21.2"}}
