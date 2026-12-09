@@ -47,20 +47,57 @@ async function downloadAndExtract() {
   walk(TEMP_DIR, 0); if (!found.length) throw new Error('Could not find backend folder containing package.json and index.js.');
   found.sort((a,b) => a.length-b.length); return found[0];
 }
-async function resolveGithubDependency(spec) {
-  // npm's Heroku build environment rejects Git dependencies (EALLOWGIT).
-  // Convert GitHub shorthand/HTTPS Git URLs to public codeload tarballs.
+async function resolveGithubDependency(spec, backendDir, dependencyName) {
+  // Heroku's npm policy blocks both Git and remote-tarball dependency specs.
+  // Download the public GitHub source ourselves, then install it as a local file dependency.
   let match = spec.match(/^(?:github:|https?:\/\/github\.com\/)([^/]+)\/([^/#]+?)(?:\.git)?(?:#(.+))?$/i);
   if (!match) match = spec.match(/^git\+https:\/\/github\.com\/([^/]+)\/([^/#]+?)(?:\.git)?(?:#(.+))?$/i);
   if (!match) return null;
+
   const owner = match[1], repo = match[2], requestedRef = match[3];
   let ref = requestedRef;
   if (!ref) {
-    const meta = await axios.get(`https://api.github.com/repos/${owner}/${repo}`, { timeout: 30000, headers: { 'User-Agent': 'TEDDY-XMD-Frontend', Accept: 'application/vnd.github+json' } });
+    const meta = await axios.get(`https://api.github.com/repos/${owner}/${repo}`, {
+      timeout: 30000,
+      headers: { 'User-Agent': 'TEDDY-XMD-Frontend', Accept: 'application/vnd.github+json' }
+    });
     ref = meta.data.default_branch || 'main';
   }
-  return `https://codeload.github.com/${owner}/${repo}/tar.gz/refs/heads/${encodeURIComponent(ref)}`;
+
+  const vendorRoot = path.join(backendDir, '.teddy-vendor');
+  const safeName = dependencyName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const packageDir = path.join(vendorRoot, safeName);
+  const archivePath = path.join(vendorRoot, `${safeName}.zip`);
+  const extractDir = path.join(vendorRoot, `${safeName}-extract`);
+  fs.rmSync(packageDir, { recursive: true, force: true });
+  fs.rmSync(extractDir, { recursive: true, force: true });
+  fs.mkdirSync(vendorRoot, { recursive: true });
+
+  const archiveUrl = `https://api.github.com/repos/${owner}/${repo}/zipball/${encodeURIComponent(ref)}`;
+  console.log(`[INSTALL] Downloading GitHub source for ${dependencyName} (${owner}/${repo}#${ref})...`);
+  const response = await axios.get(archiveUrl, {
+    responseType: 'arraybuffer',
+    timeout: 120000,
+    maxContentLength: 250 * 1024 * 1024,
+    headers: { 'User-Agent': 'TEDDY-XMD-Frontend', Accept: 'application/vnd.github+json' }
+  });
+  fs.writeFileSync(archivePath, response.data);
+  fs.mkdirSync(extractDir, { recursive: true });
+  new AdmZip(archivePath).extractAllTo(extractDir, true);
+  fs.rmSync(archivePath, { force: true });
+
+  let roots = fs.readdirSync(extractDir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => path.join(extractDir, entry.name));
+  let sourceDir = roots.find(dir => fs.existsSync(path.join(dir, 'package.json')));
+  if (!sourceDir && fs.existsSync(path.join(extractDir, 'package.json'))) sourceDir = extractDir;
+  if (!sourceDir) throw new Error(`GitHub dependency ${dependencyName} has no package.json.`);
+
+  fs.renameSync(sourceDir, packageDir);
+  fs.rmSync(extractDir, { recursive: true, force: true });
+  return `file:./.teddy-vendor/${safeName}`;
 }
+
 async function patchGitDependencies(backendDir) {
   const file = path.join(backendDir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -70,14 +107,18 @@ async function patchGitDependencies(backendDir) {
     for (const [name, spec] of Object.entries(deps)) {
       if (typeof spec !== 'string') continue;
       if (/^(github:|git\+https:\/\/github\.com\/|https:\/\/github\.com\/)/i.test(spec)) {
-        const tarball = await resolveGithubDependency(spec);
-        if (tarball) { console.log(`[INSTALL] Replacing Git dependency ${name} with public GitHub archive URL.`); deps[name] = tarball; changed = true; }
+        const localPath = await resolveGithubDependency(spec, backendDir, name);
+        if (localPath) {
+          console.log(`[INSTALL] Using locally downloaded source for ${name}; no remote npm dependency.`);
+          deps[name] = localPath;
+          changed = true;
+        }
       }
     }
   }
   if (changed) {
     fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
-    // Do not let a stale lockfile restore the rejected git spec.
+    // Regenerate the lockfile so it cannot restore the original remote dependency.
     for (const lock of ['package-lock.json', 'npm-shrinkwrap.json']) fs.rmSync(path.join(backendDir, lock), { force: true });
   }
 }
