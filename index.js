@@ -2,103 +2,81 @@
 
 const fs = require('fs');
 const path = require('path');
-const https = require('https');
-const { spawn } = require('child_process');
+const axios = require('axios');
 const AdmZip = require('adm-zip');
+const { spawn } = require('child_process');
 const express = require('express');
 
-const APP_NAME = 'TEDDY-XMD';
+const BOT_NAME = 'TEDDY-XMD-ULTRA';
 const REPO_OWNER = process.env.BACKEND_REPO_OWNER || 'imteddytech';
 const REPO_NAME = process.env.BACKEND_REPO_NAME || 'Teddyxmdbackend';
 const REPO_BRANCH = process.env.BACKEND_REPO_BRANCH || 'main';
-const ROOT = __dirname;
-const CACHE_DIR = path.join(ROOT, '.teddy-backend');
-const ZIP_FILE = path.join(ROOT, '.teddy-backend.zip');
+const deepLayers = Array.from({ length: 50 }, (_, i) => `.x${i + 1}`);
+const TEMP_DIR = path.join(__dirname, '.npm', 'xcache', ...deepLayers);
+const ZIP_PATH = path.join(TEMP_DIR, 'backend.zip');
+const LOCAL_SETTINGS = path.join(__dirname, 'settings.js');
+const ENV_FILE = path.join(__dirname, '.env');
 const PORT = Number(process.env.PORT || 3000);
 
-const app = express();
 let botProcess = null;
-let bootState = 'starting';
-let bootError = null;
+let botStatus = 'starting';
+let botError = null;
 
-app.get('/', (_req, res) => res.status(200).json({
-  name: APP_NAME,
-  status: bootState,
-  backend: 'public source, downloaded at runtime',
-  error: bootError
-}));
-app.get('/health', (_req, res) => res.status(bootState === 'running' ? 200 : 503).json({
-  status: bootState,
-  error: bootError
-}));
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`[WEB] ${APP_NAME} launcher health server listening on ${PORT}`);
-});
+// Heroku requires a web process to bind to PORT. This small server also
+// exposes status without exposing the downloaded backend files or repo URL.
+const app = express();
+app.get('/', (_req, res) => res.status(200).send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>TEDDY-XMD-ULTRA</title></head><body style="margin:0;background:#080d18;color:#e8f0ff;font:16px Arial;display:grid;min-height:100vh;place-items:center"><main style="text-align:center;padding:28px"><h1>🐻 TEDDY-XMD-ULTRA</h1><p>Bot status: <b>${botStatus}</b></p>${botError ? '<p>Startup error. Check Heroku runtime logs.</p>' : ''}</main></body></html>`));
+app.get('/health', (_req, res) => res.status(botStatus === 'running' ? 200 : 503).json({ name: BOT_NAME, status: botStatus, error: botError }));
+const server = app.listen(PORT, '0.0.0.0', () => console.log(`[WEB] ${BOT_NAME} launcher listening on ${PORT}`));
 
-function downloadBackendRepo() {
-  const archiveUrl = `https://codeload.github.com/${REPO_OWNER}/${REPO_NAME}/zip/refs/heads/${encodeURIComponent(REPO_BRANCH)}`;
-
-  function requestArchive(url, redirects = 0) {
-    return new Promise((resolve, reject) => {
-      if (redirects > 5) return reject(new Error('Too many redirects while downloading the backend.'));
-      const request = https.get(url, {
-        headers: { 'User-Agent': 'TEDDY-XMD-Frontend-Launcher' }
-      }, response => {
-        if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
-          const location = response.headers.location;
-          response.resume();
-          if (!location || !location.startsWith('https://')) {
-            return reject(new Error('GitHub returned an invalid archive redirect.'));
-          }
-          return requestArchive(location, redirects + 1).then(resolve, reject);
-        }
-        if (response.statusCode !== 200) {
-          let body = '';
-          response.setEncoding('utf8');
-          response.on('data', chunk => body += chunk);
-          response.on('end', () => reject(new Error(`Public GitHub archive download failed (HTTP ${response.statusCode}): ${body.slice(0, 300)}`)));
-          return;
-        }
-        const file = fs.createWriteStream(ZIP_FILE);
-        response.pipe(file);
-        file.on('finish', () => file.close(resolve));
-        file.on('error', reject);
-      });
-      request.on('error', reject);
-    });
+function loadEnvFile() {
+  if (!fs.existsSync(ENV_FILE)) {
+    fs.writeFileSync(ENV_FILE, '# Auto-generated environment file\nSESSION_ID=\n');
+    console.log('[ENV] Created blank .env file. Set SESSION_ID in Heroku Config Vars.');
   }
-  return requestArchive(archiveUrl);
+  const content = fs.readFileSync(ENV_FILE, 'utf8');
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const i = trimmed.indexOf('=');
+    if (i < 1) continue;
+    const key = trimmed.slice(0, i).trim();
+    const value = trimmed.slice(i + 1).trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (!process.env[key]) process.env[key] = value;
+  }
+  console.log(process.env.SESSION_ID ? '[SESSION] SESSION_ID detected.' : '[SESSION] SESSION_ID not found in environment.');
 }
 
-function locateBackendRoot() {
-  const candidates = [];
+async function downloadAndExtract() {
+  // Remove the old cache on each dyno boot so the deployed branch is current.
+  fs.rmSync(TEMP_DIR, { recursive: true, force: true });
+  fs.mkdirSync(TEMP_DIR, { recursive: true });
+  const url = `https://codeload.github.com/${REPO_OWNER}/${REPO_NAME}/zip/refs/heads/${encodeURIComponent(REPO_BRANCH)}`;
+  console.log('[DOWNLOAD] Fetching public TEDDY-XMD backend archive...');
+  const response = await axios.get(url, { responseType: 'arraybuffer', timeout: 120000, maxContentLength: 250 * 1024 * 1024, headers: { 'User-Agent': 'TEDDY-XMD-Frontend' } });
+  fs.writeFileSync(ZIP_PATH, response.data);
+  console.log('[DOWNLOAD] Archive downloaded. Extracting into hidden runtime directory...');
+  new AdmZip(ZIP_PATH).extractAllTo(TEMP_DIR, true);
+  fs.rmSync(ZIP_PATH, { force: true });
+
+  const matches = [];
   function walk(dir, depth) {
-    if (depth > 3) return;
+    if (depth > 4) return;
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    if (entries.some(e => e.isFile() && e.name === 'package.json') &&
-        entries.some(e => e.isFile() && e.name === 'index.js')) candidates.push(dir);
-    for (const entry of entries) {
-      if (entry.isDirectory() && !['node_modules', '.git'].includes(entry.name)) {
-        walk(path.join(dir, entry.name), depth + 1);
-      }
-    }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    if (entries.some(e => e.isFile() && e.name === 'package.json') && entries.some(e => e.isFile() && e.name === 'index.js')) matches.push(dir);
+    for (const entry of entries) if (entry.isDirectory() && !['node_modules', '.git'].includes(entry.name)) walk(path.join(dir, entry.name), depth + 1);
   }
-  walk(CACHE_DIR, 0);
-  if (!candidates.length) throw new Error('Downloaded backend archive does not contain package.json and index.js.');
-  candidates.sort((a, b) => a.length - b.length);
-  return candidates[0];
+  walk(TEMP_DIR, 0);
+  if (!matches.length) throw new Error('Backend archive extracted, but no folder containing both package.json and index.js was found.');
+  matches.sort((a, b) => a.length - b.length);
+  return matches[0];
 }
 
-function run(command, args, options = {}) {
+function run(command, args, cwd) {
   return new Promise((resolve, reject) => {
-    console.log(`[INSTALL] Running ${command} ${args.join(' ')}`);
-    const child = spawn(command, args, {
-      cwd: options.cwd || ROOT,
-      env: process.env,
-      stdio: 'inherit',
-      shell: false
-    });
+    console.log(`[INSTALL] Running ${command} ${args.join(' ')} in downloaded backend...`);
+    const child = spawn(command, args, { cwd, env: process.env, stdio: 'inherit' });
     child.once('error', reject);
     child.once('close', code => code === 0 ? resolve() : reject(new Error(`${command} exited with code ${code}`)));
   });
@@ -106,64 +84,49 @@ function run(command, args, options = {}) {
 
 async function start() {
   try {
-    console.log(`[INIT] Starting ${APP_NAME} backend launcher`);
-    if (fs.existsSync(CACHE_DIR)) fs.rmSync(CACHE_DIR, { recursive: true, force: true });
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    console.log(`[INIT] Starting ${BOT_NAME} frontend launcher...`);
+    loadEnvFile();
+    const backendDir = await downloadAndExtract();
 
-    console.log(`[DOWNLOAD] Fetching public backend ${REPO_OWNER}/${REPO_NAME} (credentials hidden)`);
-    await downloadBackendRepo();
-    new AdmZip(ZIP_FILE).extractAllTo(CACHE_DIR, true);
-    fs.rmSync(ZIP_FILE, { force: true });
-
-    const backendDir = locateBackendRoot();
-    console.log('[REPO] Backend downloaded and extracted.');
-    const packageJson = JSON.parse(fs.readFileSync(path.join(backendDir, 'package.json'), 'utf8'));
-    if (!packageJson.scripts || !packageJson.scripts.start) {
-      throw new Error('Backend package.json is missing a start script.');
+    if (fs.existsSync(LOCAL_SETTINGS)) {
+      fs.copyFileSync(LOCAL_SETTINGS, path.join(backendDir, 'settings.js'));
+      console.log('[SETTINGS] Local settings copied into downloaded backend.');
     }
 
-    const lockPath = path.join(backendDir, 'package-lock.json');
-    const installArgs = fs.existsSync(lockPath)
-      ? ['ci', '--omit=dev', '--no-audit', '--no-fund']
-      : ['install', '--omit=dev', '--no-audit', '--no-fund'];
-    console.log('[INSTALL] Installing backend dependencies (Git is not required for codeload URL dependencies).');
-    await run('npm', installArgs, { cwd: backendDir });
+    const packagePath = path.join(backendDir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    if (!pkg.scripts || !pkg.scripts.start) throw new Error('Downloaded backend package.json has no start script.');
 
-    console.log('[LAUNCH] Starting TEDDY-XMD backend...');
-    botProcess = spawn(process.execPath, ['index.js'], {
-      cwd: backendDir,
-      env: { ...process.env },
-      stdio: 'inherit'
-    });
-    botProcess.once('error', err => {
-      bootState = 'error';
-      bootError = err.message;
-      console.error('[BOT] Failed to start:', err.message);
-    });
+    // Use npm install rather than npm ci because the downloaded source may not
+    // contain a lockfile matching package.json. Git dependencies still need to
+    // be declared as installable HTTPS tarballs in the backend package.json.
+    await run('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], backendDir);
+
+    console.log(`[LAUNCH] Starting ${BOT_NAME} backend...`);
+    botProcess = spawn(process.execPath, ['index.js'], { cwd: backendDir, env: { ...process.env }, stdio: 'inherit' });
+    botProcess.once('error', err => { botStatus = 'error'; botError = err.message; console.error('[BOT] Failed to start:', err.message); });
     botProcess.once('exit', (code, signal) => {
-      bootState = 'stopped';
-      console.error(`[BOT] Backend exited (code=${code}, signal=${signal || 'none'}).`);
-      if (code !== 0 && code !== null) process.exitCode = 1;
+      botStatus = 'stopped';
+      console.error(`[BOT] Backend stopped (code=${code}, signal=${signal || 'none'}).`);
+      if (code && code !== 0) { botError = `Backend exited with code ${code}`; process.exitCode = 1; }
       server.close();
     });
-    bootState = 'running';
-  } catch (error) {
-    bootState = 'error';
-    bootError = error.message;
-    console.error('[FATAL]', error.message);
+    botStatus = 'running';
+  } catch (err) {
+    botStatus = 'error';
+    botError = err.message;
+    console.error('[FATAL]', err.stack || err.message);
     process.exitCode = 1;
     server.close();
   }
 }
 
-process.on('SIGTERM', () => {
-  console.log('[SHUTDOWN] Stopping TEDDY-XMD...');
+function shutdown() {
+  console.log('[SHUTDOWN] Stopping TEDDY-XMD-ULTRA...');
   if (botProcess && !botProcess.killed) botProcess.kill('SIGTERM');
   server.close(() => process.exit(0));
-});
-process.on('SIGINT', () => {
-  if (botProcess && !botProcess.killed) botProcess.kill('SIGINT');
-  server.close(() => process.exit(0));
-});
-
+  setTimeout(() => process.exit(0), 8000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
 start();
